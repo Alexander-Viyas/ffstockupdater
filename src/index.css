@@ -256,7 +256,6 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
   /* position: relative removed — image-wrapper inside handles positioning */
   min-height: 500px;
 }

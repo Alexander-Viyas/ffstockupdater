@@ -12,6 +12,8 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
 
   const [history, setHistory] = useState([markers]);
   const [historyIndex, setHistoryIndex] = useState(0);
+  const [draggingId, setDraggingId] = useState(null);
+  const markersBeforeDrag = useRef(null);
 
   const pushHistory = (newMarkers) => {
     const newHistory = history.slice(0, historyIndex + 1);
@@ -37,13 +39,17 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
     }
   };
 
+  // Clamp percentage to keep marker fully visible inside the frame
+  const clamp = (val) => Math.max(2, Math.min(98, val));
+
   const handleImageClick = (e) => {
     if (e.target.closest('.marker')) return;
     if (!imageRef.current) return;
+    if (draggingId) return; // Don't place new marker if we just finished dragging
 
     const rect = imageRef.current.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * 100;
-    const y = ((e.clientY - rect.top) / rect.height) * 100;
+    const x = clamp(((e.clientX - rect.left) / rect.width) * 100);
+    const y = clamp(((e.clientY - rect.top) / rect.height) * 100);
 
     const areaNumber = markers.length + 1;
     pushHistory([...markers, { id: uuidv4(), name: `Area ${areaNumber}`, qty: 1, x, y }]);
@@ -63,6 +69,42 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
     pushHistory(markers.filter(m => m.id !== id));
   };
 
+  // --- Manual Drag Handlers ---
+  const handleMarkerPointerDown = (e, markerId) => {
+    e.stopPropagation();
+    e.preventDefault();
+    e.target.setPointerCapture(e.pointerId);
+    setDraggingId(markerId);
+    markersBeforeDrag.current = markers;
+  };
+
+  const handleMarkerPointerMove = (e) => {
+    if (!draggingId || !imageRef.current) return;
+    e.preventDefault();
+    const rect = imageRef.current.getBoundingClientRect();
+    const newX = clamp(((e.clientX - rect.left) / rect.width) * 100);
+    const newY = clamp(((e.clientY - rect.top) / rect.height) * 100);
+    // Update position directly (no history push during drag for performance)
+    setMarkers(markers.map(m => m.id === draggingId ? { ...m, x: newX, y: newY } : m));
+  };
+
+  const handleMarkerPointerUp = (e) => {
+    if (!draggingId) return;
+    e.stopPropagation();
+    // Push to history so undo/redo works
+    const before = markersBeforeDrag.current;
+    const after = markers;
+    // Only push history if position actually changed
+    if (before && JSON.stringify(before) !== JSON.stringify(after)) {
+      const newHistory = history.slice(0, historyIndex + 1);
+      newHistory.push(after);
+      setHistory(newHistory);
+      setHistoryIndex(newHistory.length - 1);
+    }
+    setDraggingId(null);
+    markersBeforeDrag.current = null;
+  };
+
   const total = markers.reduce((sum, m) => sum + m.qty, 0);
 
   return (
@@ -75,7 +117,9 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
             ref={imageRef}
             className="image-wrapper"
             onClick={handleImageClick}
-            style={{ position: 'relative', display: 'inline-block', lineHeight: 0, cursor: 'crosshair' }}
+            onPointerMove={handleMarkerPointerMove}
+            onPointerUp={handleMarkerPointerUp}
+            style={{ position: 'relative', display: 'inline-block', lineHeight: 0, cursor: draggingId ? 'grabbing' : 'crosshair', overflow: 'hidden' }}
           >
             <img
               src={image}
@@ -88,22 +132,16 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
                 <motion.div
                   key={marker.id}
                   initial={{ scale: 0 }}
-                  animate={{ scale: 1, x: 0, y: 0 }}
+                  animate={{ scale: draggingId === marker.id ? 1.1 : 1 }}
                   exit={{ scale: 0 }}
                   className="marker"
-                  style={{ left: `${marker.x}%`, top: `${marker.y}%` }}
-                  drag
-                  dragMomentum={false}
-                  onDragEnd={(event, info) => {
-                    if (Math.abs(info.offset.x) < 2 && Math.abs(info.offset.y) < 2) return;
-                    if (imageRef.current) {
-                      const rect = imageRef.current.getBoundingClientRect();
-                      const newX = marker.x + (info.offset.x / rect.width) * 100;
-                      const newY = marker.y + (info.offset.y / rect.height) * 100;
-                      pushHistory(markers.map(m => m.id === marker.id ? { ...m, x: newX, y: newY } : m));
-                    }
+                  style={{
+                    left: `${marker.x}%`,
+                    top: `${marker.y}%`,
+                    cursor: draggingId === marker.id ? 'grabbing' : 'grab',
+                    touchAction: 'none',
                   }}
-                  whileDrag={{ scale: 1.1, cursor: "grabbing" }}
+                  onPointerDown={(e) => handleMarkerPointerDown(e, marker.id)}
                 >
                   {markerStyle === 'numbers' ? (
                     <div className="marker-pin marker-pin--counter">
@@ -564,9 +602,19 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
           </h2>
           <p style={{ color: 'var(--text-muted)' }}>Manage stock, sizes, colours and images for this product.</p>
         </div>
-        <button className="btn btn-outline" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleDeleteProduct}>
-          <Trash2 size={16}/> Delete Product
-        </button>
+        <div style={{ display: 'flex', gap: '10px' }}>
+          <button className="btn btn-outline" onClick={() => {
+            const newName = window.prompt("Edit Product Name:", product.name);
+            if (newName && newName.trim()) {
+              updateProduct(id, { name: newName.trim() });
+            }
+          }}>
+            Edit Name
+          </button>
+          <button className="btn btn-outline" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleDeleteProduct}>
+            <Trash2 size={16}/> Delete
+          </button>
+        </div>
       </div>
 
       {/* Main Cover Image Section */}
@@ -600,7 +648,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
 
 
       {/* Size Tabs */}
-      <div className="tabs">
+      <div className="tabs" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
         {(product.sizesList || ['Default']).map(size => (
           <div
             key={size}
@@ -617,6 +665,22 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
             </button>
           </div>
         ))}
+        <button 
+          className="btn btn-outline" 
+          style={{ padding: '4px 8px', fontSize: '0.85rem', marginLeft: '10px' }} 
+          onClick={() => {
+            const newSize = window.prompt("Enter new size (e.g., XL):");
+            if (newSize && newSize.trim() && !(product.sizesList || []).includes(newSize.trim())) {
+              const newSizesList = [...(product.sizesList || []), newSize.trim()];
+              updateProduct(id, { sizesList: newSizesList, sizes: newSizesList.join(', ') });
+              setActiveTab(newSize.trim());
+            } else if (newSize && (product.sizesList || []).includes(newSize.trim())) {
+              alert("Size already exists.");
+            }
+          }}
+        >
+          <Plus size={14} style={{ marginRight: '4px' }}/> Add Size
+        </button>
       </div>
 
       {/* Size-specific image controls */}
