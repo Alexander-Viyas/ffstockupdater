@@ -1,6 +1,7 @@
 import { db } from '../firebase';
 import { 
-  collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDocs 
+  collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDocs,
+  runTransaction, serverTimestamp
 } from 'firebase/firestore';
 
 
@@ -58,13 +59,62 @@ export const subscribeProducts = (onDataChange) => {
   }
 };
 
-export const saveProductToCloud = async (product) => {
+export const createProductInCloud = async (product) => {
   try {
     const docRef = doc(db, 'products', product.id);
-    await setDoc(docRef, product);
+    const productWithMeta = {
+      ...product,
+      version: 1,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    await setDoc(docRef, productWithMeta);
   } catch (err) {
-    console.error('Error saving product to Cloud:', err);
+    console.error('Error creating product in Cloud:', err);
+    throw err;
   }
+};
+
+export const updateProductInCloud = async (productId, patch, expectedVersion) => {
+  const docRef = doc(db, 'products', productId);
+  
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(docRef);
+    if (!snapshot.exists()) {
+      throw new Error('PRODUCT_NOT_FOUND');
+    }
+    
+    const data = snapshot.data();
+    const currentVersion = data.version || 1;
+    
+    if (currentVersion !== expectedVersion) {
+      throw new Error('VERSION_CONFLICT');
+    }
+    
+    const nextVersion = currentVersion + 1;
+    
+    let updateData = { version: nextVersion, updatedAt: serverTimestamp() };
+    
+    for (const key in patch) {
+      if (key === 'stockDataPatch') {
+        updateData.stockData = {
+          ...(data.stockData || {}),
+          ...patch.stockDataPatch
+        };
+      } else if (key === 'stockDataDelete') {
+        const currentStockData = { ...(data.stockData || {}) };
+        const sizesToDelete = Array.isArray(patch.stockDataDelete) ? patch.stockDataDelete : [patch.stockDataDelete];
+        for (const size of sizesToDelete) {
+          delete currentStockData[size];
+        }
+        updateData.stockData = currentStockData;
+      } else {
+        updateData[key] = patch[key];
+      }
+    }
+    
+    transaction.update(docRef, updateData);
+  });
 };
 
 export const deleteProductFromCloud = async (productId) => {
@@ -94,7 +144,7 @@ export const subscribeDailySections = (onDataChange) => {
 export const saveDailySectionToCloud = async (section) => {
   try {
     const docRef = doc(db, 'daily_sections', section.id);
-    await setDoc(docRef, section);
+    await setDoc(docRef, section, { merge: true });
   } catch (err) {
     console.error('Error saving daily section to Cloud:', err);
   }
@@ -128,7 +178,7 @@ export const subscribeSettings = (onDataChange) => {
 export const saveSettingsToCloud = async (settings) => {
   try {
     const settingsDocRef = doc(db, 'app_settings', 'config');
-    await setDoc(settingsDocRef, settings);
+    await setDoc(settingsDocRef, settings, { merge: true });
   } catch (err) {
     console.error('Error saving settings to Cloud:', err);
   }

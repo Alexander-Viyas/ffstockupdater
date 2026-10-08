@@ -128,7 +128,12 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
               style={{ display: 'block', maxWidth: '100%', maxHeight: '100%', userSelect: 'none', pointerEvents: 'none' }}
             />
             <AnimatePresence>
-              {markers.map(marker => (
+              {markers.map((marker, index) => {
+                const useAlphabets = markerStyle === 'numbers' || markerStyle === 'alphabets';
+                const displayName = useAlphabets ? `Area ${String.fromCharCode(65 + index)}` : marker.name;
+                const letter = String.fromCharCode(65 + index);
+                
+                return (
                 <motion.div
                   key={marker.id}
                   initial={{ scale: 0 }}
@@ -143,19 +148,27 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
                   }}
                   onPointerDown={(e) => handleMarkerPointerDown(e, marker.id)}
                 >
-                  {markerStyle === 'numbers' ? (
-                    <div className="marker-pin marker-pin--counter">
-                      <button
-                        className="marker-mini-btn"
-                        onClick={(e) => handleDecrement(marker.id, e)}
-                        title="Decrease"
-                      >−</button>
-                      <span className="marker-count">{marker.qty}</span>
-                      <button
-                        className="marker-mini-btn"
-                        onClick={(e) => handleIncrement(marker.id, e)}
-                        title="Increase"
-                      >+</button>
+                  {markerStyle === 'numbers' || markerStyle === 'alphabets' ? (
+                    <div
+                      className="marker-pin marker-pin--counter"
+                      style={{ flexDirection: 'column', height: 'auto', padding: '4px 6px', borderRadius: '16px', minWidth: '40px' }}
+                    >
+                      <div style={{ fontWeight: 'bold', fontSize: '12px', lineHeight: '1', marginBottom: '2px' }}>
+                        {letter}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center' }}>
+                        <button
+                          className="marker-mini-btn"
+                          onClick={(e) => handleDecrement(marker.id, e)}
+                          title="Decrease"
+                        >−</button>
+                        <span className="marker-count" style={{ fontSize: '0.85rem', margin: '0 4px' }}>{marker.qty}</span>
+                        <button
+                          className="marker-mini-btn"
+                          onClick={(e) => handleIncrement(marker.id, e)}
+                          title="Increase"
+                        >+</button>
+                      </div>
                     </div>
                   ) : (
                     <div
@@ -167,10 +180,11 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
                     </div>
                   )}
                   <div className="marker-tooltip">
-                    {marker.name} • Qty: {marker.qty}
+                    {displayName} • Qty: {marker.qty}
                   </div>
                 </motion.div>
-              ))}
+                );
+              })}
             </AnimatePresence>
           </div>
         )}
@@ -191,10 +205,13 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
               <p>Click on the image to mark an area.</p>
             </div>
           ) : (
-            markers.map(marker => (
+            markers.map((marker, index) => {
+              const useAlphabets = markerStyle === 'numbers' || markerStyle === 'alphabets';
+              const displayName = useAlphabets ? `Area ${String.fromCharCode(65 + index)}` : marker.name;
+              return (
               <div key={marker.id} className="variant-item">
                 <div className="variant-info">
-                  <span className="variant-name">{marker.name}</span>
+                  <span className="variant-name">{displayName}</span>
                 </div>
                 <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                   <button
@@ -216,7 +233,8 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
                   </button>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
         <div style={{ padding: '20px', borderTop: '1px solid var(--border)' }}>
@@ -414,10 +432,12 @@ function ProductsList({ products, settings, deleteProduct }) {
 
 // --- Cloud Data & Storage Integration ---
 import { 
-  subscribeProducts, saveProductToCloud, deleteProductFromCloud,
+  subscribeProducts, createProductInCloud, updateProductInCloud, deleteProductFromCloud,
   subscribeDailySections, saveDailySectionToCloud, deleteDailySectionFromCloud,
   subscribeSettings, saveSettingsToCloud, processAndUploadImage 
 } from './services/stockService';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from './firebase';
 
 // 2. Add New Product
 function AddProduct({ onAdd, settings }) {
@@ -518,8 +538,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
 
   const handleSaveData = (newData) => {
     updateProduct(id, {
-      stockData: {
-        ...(product.stockData || {}),
+      stockDataPatch: {
         [activeTab]: newData
       }
     });
@@ -536,9 +555,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
     e.stopPropagation();
     if (window.confirm(`Are you sure you want to delete size "${sizeToDelete}"?`)) {
       const newSizesList = product.sizesList.filter(s => s !== sizeToDelete);
-      const newStockData = { ...product.stockData };
-      delete newStockData[sizeToDelete];
-      updateProduct(id, { sizesList: newSizesList, sizes: newSizesList.join(', '), stockData: newStockData });
+      updateProduct(id, { sizesList: newSizesList, sizes: newSizesList.join(', '), stockDataDelete: sizeToDelete });
       if (activeTab === sizeToDelete) setActiveTab(newSizesList[0] || 'Default');
     }
   };
@@ -880,7 +897,7 @@ function SettingsPage({ settings, updateSettings }) {
           <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '10px' }}>
             Choose whether to show numbers or visual tick marks on the product images when you click.
           </p>
-          <div style={{ display: 'flex', gap: '15px' }}>
+          <div style={{ display: 'flex', gap: '15px', flexWrap: 'wrap' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 'normal' }}>
               <input 
                 type="radio" 
@@ -889,7 +906,7 @@ function SettingsPage({ settings, updateSettings }) {
                 checked={settings.markerStyle === 'numbers'}
                 onChange={() => updateSettings({ markerStyle: 'numbers' })}
               />
-              Number Marks (1, 2, 3...)
+              Alphabet & Number Marks (A 1, B 2...)
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 'normal' }}>
               <input 
@@ -934,6 +951,15 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [navOpen, setNavOpen] = useState(false);
 
+  // Concurrency tracking refs for products
+  const deletedProductIds = useRef(new Set());
+  const pendingProductPatches = useRef({});
+  const pendingProductVersions = useRef({});
+  const saveTimers = useRef({});
+  
+  const savingDailyIds = useRef(new Set());
+  const saveDailyTimers = useRef({});
+
   // Real-time Central Cloud Subscriptions
   useEffect(() => {
     let productsLoaded = false;
@@ -944,16 +970,81 @@ export default function App() {
     };
 
     const unsubProducts = subscribeProducts((cloudProducts) => {
-      // Always replace with cloud data (even empty array = real state from Firebase)
-      setProducts(cloudProducts || []);
-      productsLoaded = true;
-      checkAllLoaded();
+      setProducts(prev => {
+        if (!cloudProducts) return prev;
+        
+        const localById = new Map(prev.map(p => [p.id, p]));
+        const merged = [];
+        
+        for (const cp of cloudProducts) {
+          if (deletedProductIds.current.has(cp.id)) continue;
+          
+          const lp = localById.get(cp.id);
+          if (lp) {
+            const cloudVersion = cp.version || 1;
+            const localVersion = lp.version || 1;
+            
+            if (cloudVersion < localVersion) {
+              // Local is optimistically ahead, keep local
+              merged.push(lp);
+            } else if (cloudVersion > localVersion) {
+              // Cloud is ahead. But if we have pending changes, keep local optimistic state until transaction resolves
+              if (pendingProductPatches.current[cp.id]) {
+                 merged.push(lp);
+              } else {
+                 merged.push(cp);
+              }
+            } else {
+              // Same version. Keep local if pending patch, else cloud
+              if (pendingProductPatches.current[cp.id]) {
+                 merged.push(lp);
+              } else {
+                 merged.push(cp);
+              }
+            }
+          } else {
+            // New product from cloud
+            merged.push(cp);
+          }
+        }
+        
+        // Keep optimistic local products not yet in cloud
+        for (const lp of prev) {
+          if (!cloudProducts.find(cp => cp.id === lp.id) && !deletedProductIds.current.has(lp.id)) {
+            merged.push(lp);
+          }
+        }
+        
+        productsLoaded = true;
+        checkAllLoaded();
+        return merged;
+      });
     });
 
     const unsubDaily = subscribeDailySections((cloudSections) => {
-      setDailySections(cloudSections || []);
-      dailyLoaded = true;
-      checkAllLoaded();
+      setDailySections(prev => {
+        if (!cloudSections) return prev;
+        if (savingDailyIds.current.size === 0) {
+          dailyLoaded = true;
+          checkAllLoaded();
+          return cloudSections;
+        }
+        const localById = new Map(prev.map(s => [s.id, s]));
+        const merged = cloudSections.map(cs => {
+          if (savingDailyIds.current.has(cs.id) && localById.has(cs.id)) {
+            return localById.get(cs.id);
+          }
+          return cs;
+        });
+        for (const ls of prev) {
+          if (savingDailyIds.current.has(ls.id) && !cloudSections.find(cs => cs.id === ls.id)) {
+            merged.push(ls);
+          }
+        }
+        dailyLoaded = true;
+        checkAllLoaded();
+        return merged;
+      });
     });
 
     const unsubSettings = subscribeSettings((cloudSettings) => {
@@ -962,7 +1053,6 @@ export default function App() {
       }
     });
 
-    // Safety timeout — if Firebase doesn't respond in 8s, stop loading spinner
     const timeout = setTimeout(() => setLoading(false), 8000);
 
     return () => {
@@ -970,42 +1060,167 @@ export default function App() {
       unsubDaily();
       unsubSettings();
       clearTimeout(timeout);
+      Object.values(saveTimers.current).forEach(clearTimeout);
+      Object.values(saveDailyTimers.current).forEach(clearTimeout);
     };
   }, []);
 
-
-  const addProduct = (prod) => {
-    setProducts(prev => [...prev, prod]);
-    saveProductToCloud(prod);
-  };
-
-  const deleteProduct = (id) => {
-    if (window.confirm("Are you sure you want to completely delete this product?")) {
-      setProducts(prev => prev.filter(p => p.id !== id));
-      deleteProductFromCloud(id);
+  const addProduct = async (prod) => {
+    const prodWithVersion = { ...prod, version: 1 };
+    setProducts(prev => [...prev, prodWithVersion]);
+    try {
+      await createProductInCloud(prod);
+    } catch (err) {
+      alert("Failed to create product: " + err.message);
+      setProducts(prev => prev.filter(p => p.id !== prod.id));
     }
   };
 
-  const updateProduct = (id, data) => {
+  const deleteProduct = async (id) => {
+    if (window.confirm("Are you sure you want to completely delete this product?")) {
+      deletedProductIds.current.add(id);
+      
+      if (saveTimers.current[id]) clearTimeout(saveTimers.current[id]);
+      delete pendingProductPatches.current[id];
+      delete pendingProductVersions.current[id];
+      
+      setProducts(prev => prev.filter(p => p.id !== id));
+      
+      try {
+        await deleteProductFromCloud(id);
+      } catch (err) {
+        alert("Failed to delete product: " + err.message);
+        deletedProductIds.current.delete(id);
+        
+        // Recover from cloud
+        const docSnap = await getDoc(doc(db, 'products', id));
+        if (docSnap.exists()) {
+           setProducts(prev => [...prev, { id: docSnap.id, ...docSnap.data() }]);
+        }
+      }
+    }
+  };
+
+  const debouncedSaveProduct = (id) => {
+    if (deletedProductIds.current.has(id)) return;
+
+    if (saveTimers.current[id]) clearTimeout(saveTimers.current[id]);
+
+    saveTimers.current[id] = setTimeout(async () => {
+      const patch = pendingProductPatches.current[id];
+      const expectedVersion = pendingProductVersions.current[id];
+      
+      delete pendingProductPatches.current[id];
+      delete pendingProductVersions.current[id];
+      delete saveTimers.current[id];
+
+      if (!patch) return;
+
+      try {
+        await updateProductInCloud(id, patch, expectedVersion);
+      } catch (err) {
+        if (err.message === 'VERSION_CONFLICT' || err.message === 'PRODUCT_NOT_FOUND') {
+          alert("This product was changed in another browser/session.\nYour unsaved change was not applied.\nThe latest cloud version has been loaded.");
+          const docSnap = await getDoc(doc(db, 'products', id));
+          if (docSnap.exists()) {
+             const latestCloud = { id: docSnap.id, ...docSnap.data() };
+             setProducts(prev => prev.map(p => p.id === id ? latestCloud : p));
+          } else {
+             setProducts(prev => prev.filter(p => p.id !== id));
+          }
+        } else {
+          alert("Failed to save changes: " + err.message);
+        }
+      }
+    }, 500);
+  };
+
+  const updateProduct = (id, patch) => {
+    if (deletedProductIds.current.has(id)) return;
+
     setProducts(prev => {
-      const updated = prev.map(p => p.id === id ? { ...p, ...data } : p);
-      const target = updated.find(p => p.id === id);
-      if (target) saveProductToCloud(target);
-      return updated;
+      const target = prev.find(p => p.id === id);
+      if (!target) return prev;
+
+      const currentVersion = target.version || 1;
+
+      if (!pendingProductPatches.current[id]) {
+        pendingProductPatches.current[id] = {};
+        pendingProductVersions.current[id] = currentVersion;
+      }
+      
+      const pPatch = pendingProductPatches.current[id];
+      let newP = { ...target };
+      newP.version = target.version ? target.version + 1 : currentVersion + 1;
+
+      for (const key in patch) {
+        if (key === 'stockDataPatch') {
+          pPatch.stockDataPatch = {
+            ...(pPatch.stockDataPatch || {}),
+            ...patch.stockDataPatch
+          };
+          newP.stockData = {
+            ...(newP.stockData || {}),
+            ...patch.stockDataPatch
+          };
+        } else if (key === 'stockDataDelete') {
+          if (pPatch.stockDataPatch) {
+            delete pPatch.stockDataPatch[patch.stockDataDelete];
+          }
+          if (!pPatch.stockDataDelete) pPatch.stockDataDelete = [];
+          if (!Array.isArray(pPatch.stockDataDelete)) pPatch.stockDataDelete = [pPatch.stockDataDelete];
+          pPatch.stockDataDelete.push(patch.stockDataDelete);
+          
+          newP.stockData = { ...newP.stockData };
+          delete newP.stockData[patch.stockDataDelete];
+        } else {
+          pPatch[key] = patch[key];
+          newP[key] = patch[key];
+        }
+      }
+
+      debouncedSaveProduct(id);
+      return prev.map(p => p.id === id ? newP : p);
     });
   };
 
   const addDailySection = (title) => {
     const newSection = { id: uuidv4(), title, image: null, markers: [] };
+    savingDailyIds.current.add(newSection.id);
     setDailySections(prev => [newSection, ...prev]);
-    saveDailySectionToCloud(newSection);
+    saveDailySectionToCloud(newSection).finally(() => {
+      setTimeout(() => savingDailyIds.current.delete(newSection.id), 1500);
+    });
+  };
+
+  // Debounced daily section save
+  const debouncedSaveDailySection = (section) => {
+    const id = section.id;
+    savingDailyIds.current.add(id);
+
+    if (saveDailyTimers.current[id]) clearTimeout(saveDailyTimers.current[id]);
+
+    saveDailyTimers.current[id] = setTimeout(() => {
+      setDailySections(latest => {
+        const latestSection = latest.find(s => s.id === id);
+        if (latestSection) {
+          saveDailySectionToCloud(latestSection).finally(() => {
+            setTimeout(() => savingDailyIds.current.delete(id), 1500);
+          });
+        } else {
+          savingDailyIds.current.delete(id);
+        }
+        return latest;
+      });
+      delete saveDailyTimers.current[id];
+    }, 500);
   };
 
   const updateDailySection = (id, data) => {
     setDailySections(prev => {
       const updated = prev.map(s => s.id === id ? { ...s, ...data } : s);
       const target = updated.find(s => s.id === id);
-      if (target) saveDailySectionToCloud(target);
+      if (target) debouncedSaveDailySection(target);
       return updated;
     });
   };
