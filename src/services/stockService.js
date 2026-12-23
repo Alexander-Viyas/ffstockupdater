@@ -1,6 +1,6 @@
 import { db } from '../firebase';
 import { 
-  collection, doc, onSnapshot, setDoc, updateDoc, deleteDoc, getDocs,
+  collection, doc, onSnapshot, setDoc, deleteDoc,
   runTransaction, serverTimestamp
 } from 'firebase/firestore';
 
@@ -44,7 +44,7 @@ export const processAndUploadImage = (file) => {
 };
 
 // --- Products Real-Time Subscriptions & Operations ---
-export const subscribeProducts = (onDataChange) => {
+export const subscribeProducts = (onDataChange, onError = () => {}) => {
   try {
     const productsRef = collection(db, 'products');
     return onSnapshot(productsRef, (snapshot) => {
@@ -52,9 +52,11 @@ export const subscribeProducts = (onDataChange) => {
       onDataChange(products);
     }, (error) => {
       console.error('Products snapshot error:', error);
+      onError(error);
     });
   } catch (e) {
     console.error('Failed to subscribe to products:', e);
+    onError(e);
     return () => {};
   }
 };
@@ -75,6 +77,55 @@ export const createProductInCloud = async (product) => {
   }
 };
 
+export const applyStockDataOperations = (stockData, operations) => {
+  const updatedStockData = { ...(stockData || {}) };
+
+  for (const operation of operations) {
+    const currentData = updatedStockData[operation.size] || { markers: [] };
+    const currentMarkers = Array.isArray(currentData.markers) ? currentData.markers : [];
+    let updatedData = currentData;
+
+    switch (operation.type) {
+      case 'addMarker':
+        if (!currentMarkers.some(marker => marker.id === operation.marker.id)) {
+          updatedData = { ...currentData, markers: [...currentMarkers, operation.marker] };
+        }
+        break;
+      case 'adjustMarkerQty':
+        updatedData = {
+          ...currentData,
+          markers: currentMarkers.map(marker => marker.id === operation.markerId
+            ? { ...marker, qty: Math.max(0, (marker.qty || 0) + operation.delta) }
+            : marker),
+        };
+        break;
+      case 'moveMarker':
+        updatedData = {
+          ...currentData,
+          markers: currentMarkers.map(marker => marker.id === operation.markerId
+            ? { ...marker, x: operation.x, y: operation.y }
+            : marker),
+        };
+        break;
+      case 'deleteMarker':
+        updatedData = {
+          ...currentData,
+          markers: currentMarkers.filter(marker => marker.id !== operation.markerId),
+        };
+        break;
+      case 'setImage':
+        updatedData = { ...currentData, image: operation.image };
+        break;
+      default:
+        throw new Error(`Unknown stock data operation: ${operation.type}`);
+    }
+
+    updatedStockData[operation.size] = updatedData;
+  }
+
+  return updatedStockData;
+};
+
 export const updateProductInCloud = async (productId, patch, expectedVersion) => {
   const docRef = doc(db, 'products', productId);
   
@@ -86,8 +137,9 @@ export const updateProductInCloud = async (productId, patch, expectedVersion) =>
     
     const data = snapshot.data();
     const currentVersion = data.version || 1;
+    const hasSnapshotBasedStockPatch = 'stockDataPatch' in patch || 'stockDataDelete' in patch;
     
-    if (currentVersion !== expectedVersion) {
+    if (hasSnapshotBasedStockPatch && currentVersion !== expectedVersion) {
       throw new Error('VERSION_CONFLICT');
     }
     
@@ -101,6 +153,8 @@ export const updateProductInCloud = async (productId, patch, expectedVersion) =>
           ...(data.stockData || {}),
           ...patch.stockDataPatch
         };
+      } else if (key === 'stockDataOperations') {
+        continue;
       } else if (key === 'stockDataDelete') {
         const currentStockData = { ...(data.stockData || {}) };
         const sizesToDelete = Array.isArray(patch.stockDataDelete) ? patch.stockDataDelete : [patch.stockDataDelete];
@@ -112,6 +166,13 @@ export const updateProductInCloud = async (productId, patch, expectedVersion) =>
         updateData[key] = patch[key];
       }
     }
+
+    if (patch.stockDataOperations) {
+      updateData.stockData = applyStockDataOperations(
+        updateData.stockData || data.stockData,
+        patch.stockDataOperations,
+      );
+    }
     
     transaction.update(docRef, updateData);
   });
@@ -122,11 +183,12 @@ export const deleteProductFromCloud = async (productId) => {
     await deleteDoc(doc(db, 'products', productId));
   } catch (err) {
     console.error('Error deleting product from Cloud:', err);
+    throw err;
   }
 };
 
 // --- Daily Updates Real-Time Subscriptions & Operations ---
-export const subscribeDailySections = (onDataChange) => {
+export const subscribeDailySections = (onDataChange, onError = () => {}) => {
   try {
     const sectionsRef = collection(db, 'daily_sections');
     return onSnapshot(sectionsRef, (snapshot) => {
@@ -134,9 +196,11 @@ export const subscribeDailySections = (onDataChange) => {
       onDataChange(sections);
     }, (error) => {
       console.error('Daily sections snapshot error:', error);
+      onError(error);
     });
   } catch (e) {
     console.error('Failed to subscribe to daily sections:', e);
+    onError(e);
     return () => {};
   }
 };
@@ -147,6 +211,7 @@ export const saveDailySectionToCloud = async (section) => {
     await setDoc(docRef, section, { merge: true });
   } catch (err) {
     console.error('Error saving daily section to Cloud:', err);
+    throw err;
   }
 };
 
@@ -155,11 +220,12 @@ export const deleteDailySectionFromCloud = async (sectionId) => {
     await deleteDoc(doc(db, 'daily_sections', sectionId));
   } catch (err) {
     console.error('Error deleting section from Cloud:', err);
+    throw err;
   }
 };
 
 // --- Settings Operations ---
-export const subscribeSettings = (onDataChange) => {
+export const subscribeSettings = (onDataChange, onError = () => {}) => {
   try {
     const settingsDocRef = doc(db, 'app_settings', 'config');
     return onSnapshot(settingsDocRef, (docSnap) => {
@@ -168,9 +234,11 @@ export const subscribeSettings = (onDataChange) => {
       }
     }, (error) => {
       console.error('Settings snapshot error:', error);
+      onError(error);
     });
   } catch (e) {
     console.error('Failed to subscribe to settings:', e);
+    onError(e);
     return () => {};
   }
 };
@@ -181,5 +249,6 @@ export const saveSettingsToCloud = async (settings) => {
     await setDoc(settingsDocRef, settings, { merge: true });
   } catch (err) {
     console.error('Error saving settings to Cloud:', err);
+    throw err;
   }
 };

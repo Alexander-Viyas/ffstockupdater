@@ -14,13 +14,16 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
   const [historyIndex, setHistoryIndex] = useState(0);
   const [draggingId, setDraggingId] = useState(null);
   const markersBeforeDrag = useRef(null);
+  const draggingMarkerRef = useRef(null);
+  const dragOffset = useRef({ x: 0, y: 0 });
+  const didDrag = useRef(false);
 
-  const pushHistory = (newMarkers) => {
+  const pushHistory = (newMarkers, operation) => {
     const newHistory = history.slice(0, historyIndex + 1);
     newHistory.push(newMarkers);
     setHistory(newHistory);
     setHistoryIndex(newHistory.length - 1);
-    setMarkers(newMarkers);
+    setMarkers(newMarkers, operation);
   };
 
   const handleUndo = () => {
@@ -39,41 +42,67 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
     }
   };
 
-  // Clamp percentage to keep marker fully visible inside the frame
-  const clamp = (val) => Math.max(2, Math.min(98, val));
+  const getClampedPosition = (clientX, clientY, markerSize) => {
+    const rect = imageRef.current.getBoundingClientRect();
+    const halfWidth = Math.min(markerSize.width / 2, rect.width / 2);
+    const halfHeight = Math.min(markerSize.height / 2, rect.height / 2);
+    const x = Math.max(halfWidth, Math.min(rect.width - halfWidth, clientX - rect.left));
+    const y = Math.max(halfHeight, Math.min(rect.height - halfHeight, clientY - rect.top));
+    return { x: (x / rect.width) * 100, y: (y / rect.height) * 100 };
+  };
 
   const handleImageClick = (e) => {
     if (e.target.closest('.marker')) return;
     if (!imageRef.current) return;
-    if (draggingId) return; // Don't place new marker if we just finished dragging
+    if (didDrag.current) {
+      didDrag.current = false;
+      return;
+    }
 
-    const rect = imageRef.current.getBoundingClientRect();
-    const x = clamp(((e.clientX - rect.left) / rect.width) * 100);
-    const y = clamp(((e.clientY - rect.top) / rect.height) * 100);
+    const isCounter = markerStyle === 'numbers' || markerStyle === 'alphabets';
+    const position = getClampedPosition(e.clientX, e.clientY, {
+      width: isCounter ? 80 : 28,
+      height: isCounter ? 44 : 28,
+    });
 
     const areaNumber = markers.length + 1;
-    pushHistory([...markers, { id: uuidv4(), name: `Area ${areaNumber}`, qty: 1, x, y }]);
+    const marker = { id: uuidv4(), name: `Area ${areaNumber}`, qty: 1, ...position };
+    pushHistory([...markers, marker], { type: 'addMarker', marker });
   };
 
   const handleIncrement = (id, e) => {
     if (e) e.stopPropagation();
-    pushHistory(markers.map(m => m.id === id ? { ...m, qty: m.qty + 1 } : m));
+    pushHistory(
+      markers.map(m => m.id === id ? { ...m, qty: m.qty + 1 } : m),
+      { type: 'adjustMarkerQty', markerId: id, delta: 1 },
+    );
   };
 
   const handleDecrement = (id, e) => {
     if (e) e.stopPropagation();
-    pushHistory(markers.map(m => m.id === id && m.qty > 0 ? { ...m, qty: m.qty - 1 } : m));
+    if (!markers.some(marker => marker.id === id && marker.qty > 0)) return;
+    pushHistory(
+      markers.map(m => m.id === id && m.qty > 0 ? { ...m, qty: m.qty - 1 } : m),
+      { type: 'adjustMarkerQty', markerId: id, delta: -1 },
+    );
   };
 
   const handleDelete = (id) => {
-    pushHistory(markers.filter(m => m.id !== id));
+    pushHistory(markers.filter(m => m.id !== id), { type: 'deleteMarker', markerId: id });
   };
 
   // --- Manual Drag Handlers ---
   const handleMarkerPointerDown = (e, markerId) => {
     e.stopPropagation();
     e.preventDefault();
-    e.target.setPointerCapture(e.pointerId);
+    const markerRect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    draggingMarkerRef.current = e.currentTarget;
+    dragOffset.current = {
+      x: e.clientX - (markerRect.left + markerRect.width / 2),
+      y: e.clientY - (markerRect.top + markerRect.height / 2),
+    };
+    didDrag.current = false;
     setDraggingId(markerId);
     markersBeforeDrag.current = markers;
   };
@@ -81,11 +110,18 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
   const handleMarkerPointerMove = (e) => {
     if (!draggingId || !imageRef.current) return;
     e.preventDefault();
-    const rect = imageRef.current.getBoundingClientRect();
-    const newX = clamp(((e.clientX - rect.left) / rect.width) * 100);
-    const newY = clamp(((e.clientY - rect.top) / rect.height) * 100);
+    const markerRect = draggingMarkerRef.current?.getBoundingClientRect();
+    const position = getClampedPosition(
+      e.clientX - dragOffset.current.x,
+      e.clientY - dragOffset.current.y,
+      markerRect || { width: 28, height: 28 },
+    );
+    didDrag.current = true;
     // Update position directly (no history push during drag for performance)
-    setMarkers(markers.map(m => m.id === draggingId ? { ...m, x: newX, y: newY } : m));
+    setMarkers(
+      markers.map(m => m.id === draggingId ? { ...m, ...position } : m),
+      { type: 'moveMarker', markerId: draggingId, ...position },
+    );
   };
 
   const handleMarkerPointerUp = (e) => {
@@ -102,7 +138,13 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
       setHistoryIndex(newHistory.length - 1);
     }
     setDraggingId(null);
+    draggingMarkerRef.current = null;
     markersBeforeDrag.current = null;
+    if (didDrag.current) {
+      window.setTimeout(() => {
+        didDrag.current = false;
+      }, 0);
+    }
   };
 
   const total = markers.reduce((sum, m) => sum + m.qty, 0);
@@ -119,6 +161,7 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
             onClick={handleImageClick}
             onPointerMove={handleMarkerPointerMove}
             onPointerUp={handleMarkerPointerUp}
+            onPointerCancel={handleMarkerPointerUp}
             style={{ position: 'relative', display: 'inline-block', lineHeight: 0, cursor: draggingId ? 'grabbing' : 'crosshair', overflow: 'hidden' }}
           >
             <img
@@ -434,7 +477,7 @@ function ProductsList({ products, settings, deleteProduct }) {
 import { 
   subscribeProducts, createProductInCloud, updateProductInCloud, deleteProductFromCloud,
   subscribeDailySections, saveDailySectionToCloud, deleteDailySectionFromCloud,
-  subscribeSettings, saveSettingsToCloud, processAndUploadImage 
+  subscribeSettings, saveSettingsToCloud, processAndUploadImage, applyStockDataOperations
 } from './services/stockService';
 import { doc, getDoc } from 'firebase/firestore';
 import { db } from './firebase';
@@ -528,15 +571,21 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
   const mainImgRef = useRef(null);
   const [uploading, setUploading] = useState(false);
   const [uploadingMain, setUploadingMain] = useState(false);
+  const [activeTab, setActiveTab] = useState(product?.sizesList?.[0] || 'Default');
 
   if (!product) return <div className="page-body">Product not found.</div>;
-
-  const [activeTab, setActiveTab] = useState(product.sizesList?.[0] || 'Default');
 
   // Helper to get active stock data
   const currentData = product.stockData?.[activeTab] || { markers: [], image: product.image };
 
-  const handleSaveData = (newData) => {
+  const handleSaveData = (newData, operation) => {
+    if (operation) {
+      updateProduct(id, {
+        stockDataOperations: [{ ...operation, size: activeTab }],
+      });
+      return;
+    }
+
     updateProduct(id, {
       stockDataPatch: {
         [activeTab]: newData
@@ -568,7 +617,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
   };
 
   const handleSaveClick = () => {
-    alert(`Stock updated and synced to central cloud for ${activeTab}!`);
+    alert(`Stock changes for ${activeTab} sync automatically. Check for a cloud sync warning if an update fails.`);
   };
 
   // Size-specific image upload
@@ -577,7 +626,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
       setUploading(true);
       try {
         const cloudUrl = await processAndUploadImage(e.target.files[0]);
-        handleSaveData({ ...currentData, image: cloudUrl });
+        handleSaveData({ ...currentData, image: cloudUrl }, { type: 'setImage', image: cloudUrl });
       } catch (err) { console.error("Upload failed:", err); }
       finally { setUploading(false); }
     }
@@ -585,7 +634,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
 
   const handleRemoveImage = () => {
     if (window.confirm("Remove this size-specific image?")) {
-      handleSaveData({ ...currentData, image: null });
+      handleSaveData({ ...currentData, image: null }, { type: 'setImage', image: null });
     }
   };
 
@@ -719,7 +768,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
         key={activeTab}
         image={currentData.image}
         markers={currentData.markers || []}
-        setMarkers={(m) => handleSaveData({ ...currentData, markers: m })}
+        setMarkers={(m, operation) => handleSaveData({ ...currentData, markers: m }, operation)}
         onSave={handleSaveClick}
         title={`${activeTab} Areas`}
         markerStyle={settings.markerStyle}
@@ -949,6 +998,7 @@ export default function App() {
   const [products, setProducts] = useState([]);
   const [dailySections, setDailySections] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [cloudErrors, setCloudErrors] = useState({});
   const [navOpen, setNavOpen] = useState(false);
 
   // Concurrency tracking refs for products
@@ -956,9 +1006,22 @@ export default function App() {
   const pendingProductPatches = useRef({});
   const pendingProductVersions = useRef({});
   const saveTimers = useRef({});
+  const productSaveQueues = useRef({});
   
   const savingDailyIds = useRef(new Set());
   const saveDailyTimers = useRef({});
+
+  const reportCloudError = (key, error) => {
+    setCloudErrors(prev => ({ ...prev, [key]: error?.message || String(error) }));
+  };
+  const clearCloudError = (key) => {
+    setCloudErrors(prev => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
 
   // Real-time Central Cloud Subscriptions
   useEffect(() => {
@@ -969,48 +1032,33 @@ export default function App() {
       if (productsLoaded && dailyLoaded) setLoading(false);
     };
 
+    const reportSubscriptionError = (key, error) => {
+      reportCloudError(key, error);
+      if (key === 'products') productsLoaded = true;
+      if (key === 'daily updates') dailyLoaded = true;
+      checkAllLoaded();
+    };
+
     const unsubProducts = subscribeProducts((cloudProducts) => {
+      clearCloudError('products');
       setProducts(prev => {
         if (!cloudProducts) return prev;
         
         const localById = new Map(prev.map(p => [p.id, p]));
         const merged = [];
+        const cloudIds = new Set(cloudProducts.map(product => product.id));
         
         for (const cp of cloudProducts) {
           if (deletedProductIds.current.has(cp.id)) continue;
           
           const lp = localById.get(cp.id);
-          if (lp) {
-            const cloudVersion = cp.version || 1;
-            const localVersion = lp.version || 1;
-            
-            if (cloudVersion < localVersion) {
-              // Local is optimistically ahead, keep local
-              merged.push(lp);
-            } else if (cloudVersion > localVersion) {
-              // Cloud is ahead. But if we have pending changes, keep local optimistic state until transaction resolves
-              if (pendingProductPatches.current[cp.id]) {
-                 merged.push(lp);
-              } else {
-                 merged.push(cp);
-              }
-            } else {
-              // Same version. Keep local if pending patch, else cloud
-              if (pendingProductPatches.current[cp.id]) {
-                 merged.push(lp);
-              } else {
-                 merged.push(cp);
-              }
-            }
-          } else {
-            // New product from cloud
-            merged.push(cp);
-          }
+          const hasPendingChanges = pendingProductPatches.current[cp.id] || saveTimers.current[cp.id];
+          merged.push(lp && hasPendingChanges ? lp : cp);
         }
         
         // Keep optimistic local products not yet in cloud
         for (const lp of prev) {
-          if (!cloudProducts.find(cp => cp.id === lp.id) && !deletedProductIds.current.has(lp.id)) {
+          if (!cloudIds.has(lp.id) && !deletedProductIds.current.has(lp.id)) {
             merged.push(lp);
           }
         }
@@ -1019,9 +1067,12 @@ export default function App() {
         checkAllLoaded();
         return merged;
       });
+    }, (error) => {
+      reportSubscriptionError('products', error);
     });
 
     const unsubDaily = subscribeDailySections((cloudSections) => {
+      clearCloudError('daily updates');
       setDailySections(prev => {
         if (!cloudSections) return prev;
         if (savingDailyIds.current.size === 0) {
@@ -1045,12 +1096,17 @@ export default function App() {
         checkAllLoaded();
         return merged;
       });
+    }, (error) => {
+      reportSubscriptionError('daily updates', error);
     });
 
     const unsubSettings = subscribeSettings((cloudSettings) => {
+      clearCloudError('settings');
       if (cloudSettings && Object.keys(cloudSettings).length > 0) {
         setSettings(prev => ({ ...prev, ...cloudSettings }));
       }
+    }, (error) => {
+      reportSubscriptionError('settings', error);
     });
 
     const timeout = setTimeout(() => setLoading(false), 8000);
@@ -1079,6 +1135,7 @@ export default function App() {
   const deleteProduct = async (id) => {
     if (window.confirm("Are you sure you want to completely delete this product?")) {
       deletedProductIds.current.add(id);
+      const pendingSave = productSaveQueues.current[id];
       
       if (saveTimers.current[id]) clearTimeout(saveTimers.current[id]);
       delete pendingProductPatches.current[id];
@@ -1087,6 +1144,7 @@ export default function App() {
       setProducts(prev => prev.filter(p => p.id !== id));
       
       try {
+        if (pendingSave) await pendingSave;
         await deleteProductFromCloud(id);
       } catch (err) {
         alert("Failed to delete product: " + err.message);
@@ -1101,7 +1159,7 @@ export default function App() {
     }
   };
 
-  const debouncedSaveProduct = (id) => {
+  const debouncedSaveProduct = (id, delay = 500) => {
     if (deletedProductIds.current.has(id)) return;
 
     if (saveTimers.current[id]) clearTimeout(saveTimers.current[id]);
@@ -1116,23 +1174,41 @@ export default function App() {
 
       if (!patch) return;
 
-      try {
-        await updateProductInCloud(id, patch, expectedVersion);
-      } catch (err) {
-        if (err.message === 'VERSION_CONFLICT' || err.message === 'PRODUCT_NOT_FOUND') {
-          alert("This product was changed in another browser/session.\nYour unsaved change was not applied.\nThe latest cloud version has been loaded.");
-          const docSnap = await getDoc(doc(db, 'products', id));
-          if (docSnap.exists()) {
-             const latestCloud = { id: docSnap.id, ...docSnap.data() };
-             setProducts(prev => prev.map(p => p.id === id ? latestCloud : p));
+      const previousSave = productSaveQueues.current[id] || Promise.resolve();
+      const savePromise = previousSave.then(async () => {
+        try {
+          await updateProductInCloud(id, patch, expectedVersion);
+          clearCloudError('product updates');
+        } catch (err) {
+          reportCloudError('product updates', err);
+          if (err.message === 'VERSION_CONFLICT' || err.message === 'PRODUCT_NOT_FOUND') {
+            alert("This product was changed in another browser/session.\nYour unsaved change was not applied.\nThe latest cloud version has been loaded.");
           } else {
-             setProducts(prev => prev.filter(p => p.id !== id));
+            alert("Failed to save changes: " + err.message);
           }
-        } else {
-          alert("Failed to save changes: " + err.message);
+          try {
+            const docSnap = await getDoc(doc(db, 'products', id));
+            if (docSnap.exists()) {
+              const latestCloud = { id: docSnap.id, ...docSnap.data() };
+              setProducts(prev => prev.map(p => p.id === id ? latestCloud : p));
+            } else {
+              setProducts(prev => prev.filter(p => p.id !== id));
+            }
+          } catch (reloadError) {
+            alert("Could not reload the latest product from cloud: " + reloadError.message);
+          }
         }
-      }
-    }, 500);
+      }).catch(err => {
+        reportCloudError('product updates', err);
+        alert("Could not process the pending cloud update: " + err.message);
+      });
+      productSaveQueues.current[id] = savePromise;
+      savePromise.then(() => {
+        if (productSaveQueues.current[id] === savePromise) {
+          delete productSaveQueues.current[id];
+        }
+      });
+    }, delay);
   };
 
   const updateProduct = (id, patch) => {
@@ -1151,7 +1227,8 @@ export default function App() {
       
       const pPatch = pendingProductPatches.current[id];
       let newP = { ...target };
-      newP.version = target.version ? target.version + 1 : currentVersion + 1;
+      newP.version = pendingProductVersions.current[id] + 1;
+      const stockDataOperations = [];
 
       for (const key in patch) {
         if (key === 'stockDataPatch') {
@@ -1163,6 +1240,30 @@ export default function App() {
             ...(newP.stockData || {}),
             ...patch.stockDataPatch
           };
+        } else if (key === 'stockDataOperations') {
+          const operations = [...(pPatch.stockDataOperations || [])];
+          for (const operation of patch.stockDataOperations) {
+            if (operation.type === 'moveMarker') {
+              let previousMoveIndex = -1;
+              for (let index = 0; index < operations.length; index += 1) {
+                const previous = operations[index];
+                if (previous.type === 'moveMarker'
+                  && previous.size === operation.size
+                  && previous.markerId === operation.markerId) {
+                  previousMoveIndex = index;
+                }
+              }
+              if (previousMoveIndex >= 0) {
+                operations[previousMoveIndex] = operation;
+              } else {
+                operations.push(operation);
+              }
+            } else {
+              operations.push(operation);
+            }
+          }
+          pPatch.stockDataOperations = operations;
+          stockDataOperations.push(...patch.stockDataOperations);
         } else if (key === 'stockDataDelete') {
           if (pPatch.stockDataPatch) {
             delete pPatch.stockDataPatch[patch.stockDataDelete];
@@ -1179,7 +1280,11 @@ export default function App() {
         }
       }
 
-      debouncedSaveProduct(id);
+      if (stockDataOperations.length > 0) {
+        newP.stockData = applyStockDataOperations(newP.stockData, stockDataOperations);
+      }
+
+      debouncedSaveProduct(id, patch.stockDataOperations ? 100 : 500);
       return prev.map(p => p.id === id ? newP : p);
     });
   };
@@ -1188,7 +1293,12 @@ export default function App() {
     const newSection = { id: uuidv4(), title, image: null, markers: [] };
     savingDailyIds.current.add(newSection.id);
     setDailySections(prev => [newSection, ...prev]);
-    saveDailySectionToCloud(newSection).finally(() => {
+    saveDailySectionToCloud(newSection).then(() => {
+      clearCloudError('daily update writes');
+    }).catch(err => {
+      reportCloudError('daily update writes', err);
+      setDailySections(prev => prev.filter(section => section.id !== newSection.id));
+    }).finally(() => {
       setTimeout(() => savingDailyIds.current.delete(newSection.id), 1500);
     });
   };
@@ -1204,7 +1314,11 @@ export default function App() {
       setDailySections(latest => {
         const latestSection = latest.find(s => s.id === id);
         if (latestSection) {
-          saveDailySectionToCloud(latestSection).finally(() => {
+          saveDailySectionToCloud(latestSection).then(() => {
+            clearCloudError('daily update writes');
+          }).catch(err => {
+            reportCloudError('daily update writes', err);
+          }).finally(() => {
             setTimeout(() => savingDailyIds.current.delete(id), 1500);
           });
         } else {
@@ -1228,7 +1342,11 @@ export default function App() {
   const updateSettings = (newSettings) => {
     setSettings(prev => {
       const updated = { ...prev, ...newSettings };
-      saveSettingsToCloud(updated);
+      saveSettingsToCloud(updated).then(() => {
+        clearCloudError('settings writes');
+      }).catch(err => {
+        reportCloudError('settings writes', err);
+      });
       return updated;
     });
   };
@@ -1272,6 +1390,11 @@ export default function App() {
             </button>
             <span className="mobile-brand">FashionFusion</span>
           </div>
+          {Object.keys(cloudErrors).length > 0 && (
+            <div role="alert" style={{ padding: '12px 20px', background: '#fef2f2', color: '#b91c1c', borderBottom: '1px solid #fecaca' }}>
+              <strong>Cloud sync problem:</strong> {Object.values(cloudErrors).join(' | ')}. Changes may not be saved.
+            </div>
+          )}
           {loading ? (
             <div style={{
               display: 'flex', flexDirection: 'column',
