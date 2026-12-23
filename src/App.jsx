@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 
 // --- Reusable Ticker Interface ---
-function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyle }) {
+function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyle, saving = false }) {
   const imageRef = useRef(null);
 
   const [history, setHistory] = useState([markers]);
@@ -281,8 +281,8 @@ function TickerInterface({ image, markers, setMarkers, onSave, title, markerStyl
           )}
         </div>
         <div style={{ padding: '20px', borderTop: '1px solid var(--border)' }}>
-          <button className="btn btn-primary" style={{ width: '100%' }} onClick={onSave}>
-            Save Changes
+          <button className="btn btn-primary" style={{ width: '100%' }} onClick={onSave} disabled={saving}>
+            {saving ? 'Saving...' : 'Save Changes'}
           </button>
         </div>
       </div>
@@ -563,7 +563,7 @@ function AddProduct({ onAdd, settings }) {
 }
 
 // 3. Product Update Section
-function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
+function ProductUpdate({ products, updateProduct, saveProduct, settings, deleteProduct }) {
   const { id } = useParams();
   const navigate = useNavigate();
   const product = products.find(p => p.id === id);
@@ -571,6 +571,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
   const mainImgRef = useRef(null);
   const [uploading, setUploading] = useState(false);
   const [uploadingMain, setUploadingMain] = useState(false);
+  const [savingStock, setSavingStock] = useState(false);
   const [activeTab, setActiveTab] = useState(product?.sizesList?.[0] || 'Default');
 
   if (!product) return <div className="page-body">Product not found.</div>;
@@ -616,8 +617,18 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
     }
   };
 
-  const handleSaveClick = () => {
-    alert(`Stock changes for ${activeTab} sync automatically. Check for a cloud sync warning if an update fails.`);
+  const handleSaveClick = async () => {
+    setSavingStock(true);
+    try {
+      const saved = await saveProduct(id);
+      if (saved) {
+        alert(`Stock changes for ${activeTab} were saved to the cloud and will sync to other devices.`);
+      }
+    } catch (err) {
+      alert("Failed to confirm the cloud save: " + err.message);
+    } finally {
+      setSavingStock(false);
+    }
   };
 
   // Size-specific image upload
@@ -770,6 +781,7 @@ function ProductUpdate({ products, updateProduct, settings, deleteProduct }) {
         markers={currentData.markers || []}
         setMarkers={(m, operation) => handleSaveData({ ...currentData, markers: m }, operation)}
         onSave={handleSaveClick}
+        saving={savingStock}
         title={`${activeTab} Areas`}
         markerStyle={settings.markerStyle}
       />
@@ -1159,56 +1171,84 @@ export default function App() {
     }
   };
 
+  const savePendingProduct = (id) => {
+    if (deletedProductIds.current.has(id)) return Promise.resolve(false);
+
+    const patch = pendingProductPatches.current[id];
+    if (!patch) return productSaveQueues.current[id] || Promise.resolve(true);
+
+    const expectedVersion = pendingProductVersions.current[id];
+    delete pendingProductPatches.current[id];
+    delete pendingProductVersions.current[id];
+
+    const previousSave = productSaveQueues.current[id] || Promise.resolve(true);
+    const savePromise = previousSave.then(async () => {
+      try {
+        await updateProductInCloud(id, patch, expectedVersion);
+        clearCloudError('product updates');
+        return true;
+      } catch (err) {
+        reportCloudError('product updates', err);
+        if (err.message === 'VERSION_CONFLICT' || err.message === 'PRODUCT_NOT_FOUND') {
+          alert("This product was changed in another browser/session.\nYour unsaved change was not applied.\nThe latest cloud version has been loaded.");
+        } else {
+          alert("Failed to save changes: " + err.message);
+        }
+        try {
+          const docSnap = await getDoc(doc(db, 'products', id));
+          if (docSnap.exists()) {
+            const latestCloud = { id: docSnap.id, ...docSnap.data() };
+            setProducts(prev => prev.map(p => p.id === id ? latestCloud : p));
+          } else {
+            setProducts(prev => prev.filter(p => p.id !== id));
+          }
+        } catch (reloadError) {
+          alert("Could not reload the latest product from cloud: " + reloadError.message);
+        }
+        return false;
+      }
+    }).catch(err => {
+      reportCloudError('product updates', err);
+      alert("Could not process the pending cloud update: " + err.message);
+      return false;
+    });
+    productSaveQueues.current[id] = savePromise;
+    savePromise.then(() => {
+      if (productSaveQueues.current[id] === savePromise) {
+        delete productSaveQueues.current[id];
+      }
+    });
+    return savePromise;
+  };
+
   const debouncedSaveProduct = (id, delay = 500) => {
     if (deletedProductIds.current.has(id)) return;
-
     if (saveTimers.current[id]) clearTimeout(saveTimers.current[id]);
 
-    saveTimers.current[id] = setTimeout(async () => {
-      const patch = pendingProductPatches.current[id];
-      const expectedVersion = pendingProductVersions.current[id];
-      
-      delete pendingProductPatches.current[id];
-      delete pendingProductVersions.current[id];
+    saveTimers.current[id] = setTimeout(() => {
       delete saveTimers.current[id];
-
-      if (!patch) return;
-
-      const previousSave = productSaveQueues.current[id] || Promise.resolve();
-      const savePromise = previousSave.then(async () => {
-        try {
-          await updateProductInCloud(id, patch, expectedVersion);
-          clearCloudError('product updates');
-        } catch (err) {
-          reportCloudError('product updates', err);
-          if (err.message === 'VERSION_CONFLICT' || err.message === 'PRODUCT_NOT_FOUND') {
-            alert("This product was changed in another browser/session.\nYour unsaved change was not applied.\nThe latest cloud version has been loaded.");
-          } else {
-            alert("Failed to save changes: " + err.message);
-          }
-          try {
-            const docSnap = await getDoc(doc(db, 'products', id));
-            if (docSnap.exists()) {
-              const latestCloud = { id: docSnap.id, ...docSnap.data() };
-              setProducts(prev => prev.map(p => p.id === id ? latestCloud : p));
-            } else {
-              setProducts(prev => prev.filter(p => p.id !== id));
-            }
-          } catch (reloadError) {
-            alert("Could not reload the latest product from cloud: " + reloadError.message);
-          }
-        }
-      }).catch(err => {
-        reportCloudError('product updates', err);
-        alert("Could not process the pending cloud update: " + err.message);
-      });
-      productSaveQueues.current[id] = savePromise;
-      savePromise.then(() => {
-        if (productSaveQueues.current[id] === savePromise) {
-          delete productSaveQueues.current[id];
-        }
-      });
+      savePendingProduct(id);
     }, delay);
+  };
+
+  const flushProductUpdates = async (id) => {
+    let succeeded = true;
+    while (pendingProductPatches.current[id] || saveTimers.current[id] || productSaveQueues.current[id]) {
+      if (productSaveQueues.current[id]) {
+        const saved = await productSaveQueues.current[id];
+        succeeded = saved && succeeded;
+        continue;
+      }
+      if (saveTimers.current[id]) {
+        clearTimeout(saveTimers.current[id]);
+        delete saveTimers.current[id];
+      }
+      if (pendingProductPatches.current[id]) {
+        const saved = await savePendingProduct(id);
+        succeeded = saved && succeeded;
+      }
+    }
+    return succeeded;
   };
 
   const updateProduct = (id, patch) => {
@@ -1414,7 +1454,7 @@ export default function App() {
             <Routes>
               <Route path="/" element={<ProductsList products={products} settings={settings} deleteProduct={deleteProduct} />} />
               <Route path="/add-product" element={<AddProduct onAdd={addProduct} settings={settings} />} />
-              <Route path="/product/:id" element={<ProductUpdate products={products} updateProduct={updateProduct} settings={settings} deleteProduct={deleteProduct} />} />
+              <Route path="/product/:id" element={<ProductUpdate products={products} updateProduct={updateProduct} saveProduct={flushProductUpdates} settings={settings} deleteProduct={deleteProduct} />} />
               
               <Route path="/daily-updates" element={<DailyUpdatesList sections={dailySections} addSection={addDailySection} />} />
               <Route path="/daily-updates/:id" element={<DailyUpdateDetail sections={dailySections} updateSection={updateDailySection} settings={settings} />} />
